@@ -325,22 +325,87 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    ui.on_request_delete({
+        let (ui_w, s, t) = (ui.as_weak(), state.clone(), touch.clone());
+        move |id| {
+            t();
+            let ui = ui_w.unwrap();
+            if ui.get_selected_id() != id {
+                select(&ui, &s, &id);
+            }
+            if ui.get_selected_id() == id {
+                ui.set_confirm_delete(true);
+            }
+        }
+    });
+
+    ui.on_connection_drag_data(|id| {
+        let mut data = slint::DataTransfer::default();
+        if !id.is_empty() {
+            data.set_user_data(Rc::new(id));
+        }
+        data
+    });
+
+    ui.on_dragged_connection(|data| {
+        data.user_data()
+            .and_then(|id| id.downcast::<SharedString>().ok())
+            .map(|id| (*id).clone())
+            .unwrap_or_default()
+    });
+
+    ui.on_move_connection({
+        let (ui_w, s, t) = (ui.as_weak(), state.clone(), touch.clone());
+        move |id, group| {
+            t();
+            let Ok(id) = Uuid::parse_str(&id) else { return false };
+            let ui = ui_w.unwrap();
+            let mut st = s.borrow_mut();
+            let selected = st.selected == Some(id);
+            let selected_group = st.selected_group.clone();
+            let Some(v) = st.vault.as_mut() else { return false };
+            match v.move_connection(id, &group) {
+                Ok(true) => {
+                    if let Some(path) = selected_group {
+                        let count = v.data.count_in(&path);
+                        ui.set_group_count_text(format!("{count} connection(s) in this group and its subgroups.").into());
+                    }
+                    drop(st);
+                    if selected {
+                        let mut draft = ui.get_draft();
+                        draft.group = group.clone();
+                        ui.set_draft(draft);
+                    }
+                    ui.set_status(format!("Moved to {group}").into());
+                    refresh_list(&ui, &s);
+                    true
+                }
+                Ok(false) => false,
+                Err(error) => {
+                    ui.set_status(error.to_string().into());
+                    false
+                }
+            }
+        }
+    });
+
     ui.on_delete({
         let (ui_w, s, t) = (ui.as_weak(), state.clone(), touch.clone());
         move || {
             t();
             let ui = ui_w.unwrap();
             let mut st = s.borrow_mut();
-            if let (Some(id), Some(v)) = (st.selected, st.vault.as_mut()) {
-                v.data.remove(id);
-                let msg = match v.save() {
-                    Ok(()) => "Deleted".to_string(),
-                    Err(e) => e.to_string(),
-                };
-                ui.set_status(msg.into());
+            let Some(id) = st.selected else { return };
+            let Some(v) = st.vault.as_mut() else { return };
+            if let Err(error) = v.delete_connection(id) {
+                ui.set_status(error.to_string().into());
+                return;
             }
             st.selected = None;
             drop(st);
+            ui.set_status("Deleted".into());
+            ui.set_selected_id("".into());
+            ui.set_draft(ConnData::default());
             ui.set_has_draft(false);
             ui.set_confirm_delete(false);
             refresh_list(&ui, &s);

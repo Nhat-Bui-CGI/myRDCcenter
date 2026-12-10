@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::groups;
 use crate::model::VaultData;
 
 const MAGIC: &[u8; 4] = b"RDSC";
@@ -212,6 +214,35 @@ impl Vault {
         Ok(())
     }
 
+    pub fn move_connection(&mut self, id: Uuid, group: &str) -> Result<bool, VaultError> {
+        let group = groups::normalize(group);
+        let Some(connection) = self.data.find(id) else { return Ok(false) };
+        if connection.group == group {
+            return Ok(false);
+        }
+        let previous_group = connection.group.clone();
+        self.data.move_connection(id, &group);
+        if let Err(error) = self.save() {
+            if let Some(connection) = self.data.find_mut(id) {
+                connection.group = previous_group;
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    pub fn delete_connection(&mut self, id: Uuid) -> Result<(), VaultError> {
+        let Some(index) = self.data.connections.iter().position(|c| c.id == id) else {
+            return Ok(());
+        };
+        let connection = self.data.connections.remove(index);
+        if let Err(error) = self.save() {
+            self.data.connections.insert(index, connection);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Write an encrypted copy (same master password) to another file.
     pub fn export_backup(&self, dest: &Path) -> Result<(), VaultError> {
         fs::write(dest, self.encrypt()?)?;
@@ -305,6 +336,31 @@ mod tests {
         assert_eq!(v2.data.connections[0].host, "10.0.0.5");
         assert!(matches!(Vault::open(&path, "nope"), Err(VaultError::WrongPassword)));
         fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn connection_move_and_delete_are_saved_or_rolled_back() {
+        let path = tmp_path("connection-edit");
+        let mut vault = Vault::create(&path, "secret").unwrap();
+        let connection = Connection::new("Server", "Work");
+        let id = connection.id;
+        vault.data.connections.push(connection);
+        assert!(vault.move_connection(id, "Home/Servers").unwrap());
+        assert!(!vault.move_connection(id, "Home/Servers").unwrap());
+        let saved = Vault::open(&path, "secret").unwrap();
+        assert_eq!(saved.data.find(id).unwrap().group, "Home/Servers");
+
+        let blocked_save = path.with_extension("rdsc.tmp");
+        fs::create_dir(&blocked_save).unwrap();
+        assert!(vault.move_connection(id, "Work").is_err());
+        assert!(vault.delete_connection(id).is_err());
+        assert_eq!(vault.data.find(id).unwrap().group, "Home/Servers");
+        fs::remove_dir(&blocked_save).unwrap();
+
+        vault.delete_connection(id).unwrap();
+        let saved = Vault::open(&path, "secret").unwrap();
+        assert!(saved.data.find(id).is_none());
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]

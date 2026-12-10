@@ -543,7 +543,8 @@ impl OpenVault {
                     match row {
                         TreeRow::Group { path, name, depth, expanded, count } => {
                             let selected = self.selected_group.as_deref() == Some(path.as_str());
-                            ui.horizontal(|ui| {
+                            let target = ui.horizontal(|ui| {
+                                ui.set_min_width(ui.available_width());
                                 ui.add_space(*depth as f32 * 16.0);
                                 if triangle(ui, *expanded).clicked() {
                                     action = Some(TreeAction::ToggleGroup(path.clone()));
@@ -572,7 +573,15 @@ impl OpenVault {
                                         action = Some(TreeAction::DeleteGroup(path.clone()));
                                     }
                                 });
-                            });
+                            }).response;
+                            if target.container_contains_pointer() && egui::DragAndDrop::has_payload_of_type::<Uuid>(ui.ctx()) {
+                                ui.painter().rect_stroke(target.rect, 4.0, (1.0, col(theme::ACCENT)), egui::StrokeKind::Inside);
+                                if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+                                    if let Some(id) = egui::DragAndDrop::take_payload::<Uuid>(ui.ctx()) {
+                                        action = Some(TreeAction::Move(*id, path.clone()));
+                                    }
+                                }
+                            }
                         }
                         TreeRow::Connection { id, name, address, depth } => {
                             let selected = self.selected == Some(*id);
@@ -580,7 +589,11 @@ impl OpenVault {
                                 // Line up with group names (indent + triangle width).
                                 ui.add_space(*depth as f32 * 16.0 + 18.0);
                                 dot(ui, color, 8.0);
-                                let r = ui.add(egui::Button::selectable(selected, name.as_str())).on_hover_text(address);
+                                let r = ui.add(
+                                    egui::Button::selectable(selected, name.as_str())
+                                        .sense(egui::Sense::click_and_drag()),
+                                ).on_hover_text(address);
+                                r.dnd_set_drag_payload(*id);
                                 if r.clicked() {
                                     action = Some(TreeAction::SelectConnection(*id));
                                 }
@@ -602,6 +615,7 @@ impl OpenVault {
                                         }
                                     });
                                     if ui.button("Delete").clicked() {
+                                        ui.close();
                                         action = Some(TreeAction::DeleteConnection(*id));
                                     }
                                 });
@@ -630,15 +644,23 @@ impl OpenVault {
                 }
             }
             TreeAction::DeleteConnection(id) => {
-                self.select(id);
+                if self.selected != Some(id) {
+                    self.select(id);
+                }
                 self.confirm_delete = true;
             }
             TreeAction::Move(id, group) => {
-                self.vault.data.move_connection(id, &group);
-                if let Some(d) = self.draft.as_mut().filter(|d| d.id == id) {
-                    d.group = group.clone();
+                match self.vault.move_connection(id, &group) {
+                    Ok(true) => {
+                        let destination = if group.is_empty() { "(no group)" } else { &group };
+                        self.status = format!("Moved to {destination}");
+                        if let Some(d) = self.draft.as_mut().filter(|d| d.id == id) {
+                            d.group = group;
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => self.status = error.to_string(),
                 }
-                self.save_vault(&format!("Moved to {}", if group.is_empty() { "(no group)" } else { &group }));
             }
             TreeAction::ClickGroup(path) => {
                 if self.selected_group.as_deref() == Some(path.as_str()) {
@@ -914,12 +936,16 @@ impl OpenVault {
             self.connect(&c);
         }
         if do_delete {
-            if let Some(id) = self.selected.take() {
-                self.vault.data.remove(id);
-                self.draft = None;
-                self.confirm_delete = false;
-                self.save();
-                self.status = "Deleted".into();
+            if let Some(id) = self.selected {
+                match self.vault.delete_connection(id) {
+                    Ok(()) => {
+                        self.selected = None;
+                        self.draft = None;
+                        self.confirm_delete = false;
+                        self.status = "Deleted".into();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
             }
         }
     }

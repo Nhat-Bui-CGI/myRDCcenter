@@ -273,6 +273,10 @@ export component MainWindow inherits Window {
     callback save();
     callback connect();
     callback delete();
+    callback request-delete(string);
+    pure callback connection-drag-data(string) -> data-transfer;
+    pure callback dragged-connection(data-transfer) -> string;
+    callback move-connection(string, string) -> bool;
     callback lock();
     // Text size: +1 larger, -1 smaller, 0 back to 100 %. Ctrl +/-/0 do the same.
     in property <string> text-size-label: "100 %";
@@ -364,13 +368,37 @@ export component MainWindow inherits Window {
                                 property <length> indent: row.depth * 16px;
                                 height: 28px;
                                 border-radius: 6px;
-                                background: selected ? row.color.with-alpha(0.14) : (ta.has-hover ? Theme.hover : transparent);
-                                ta := TouchArea {
-                                    clicked => {
-                                        if (is-group) { root.click-group(row.group-path); } else { root.select(row.id); }
+                                background: drop-target.has-drag ? Theme.accent.with-alpha(0.2)
+                                    : selected ? row.color.with-alpha(0.14) : (ta.has-hover ? Theme.hover : transparent);
+                                DragArea {
+                                    enabled: !is-group;
+                                    allow-move: true;
+                                    data: root.connection-drag-data(row.id);
+                                    ta := TouchArea {
+                                        clicked => {
+                                            if (is-group) { root.click-group(row.group-path); } else { root.select(row.id); }
+                                        }
+                                        double-clicked => {
+                                            if (!is-group) { root.activate(row.id); }
+                                        }
                                     }
-                                    double-clicked => {
-                                        if (!is-group) { root.activate(row.id); }
+                                }
+                                if !is-group: ContextMenuArea {
+                                    Menu {
+                                        MenuItem {
+                                            title: "Delete";
+                                            activated => { root.request-delete(row.id); }
+                                        }
+                                    }
+                                }
+                                drop-target := DropArea {
+                                    enabled: is-group;
+                                    can-drop(event) => {
+                                        root.dragged-connection(event.data) != "" ? DragAction.move : DragAction.none
+                                    }
+                                    dropped(event) => {
+                                        root.move-connection(root.dragged-connection(event.data), row.group-path)
+                                            ? DragAction.move : DragAction.none
                                     }
                                 }
                                 // Coloured bar on the left of the selected row
